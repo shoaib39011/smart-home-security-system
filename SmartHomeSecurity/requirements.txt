@@ -1,0 +1,8 @@
+fastapi==0.141.1
+uvicorn==0.52.1
+SQLAlchemy==2.0.51
+python-multipart==0.0.32
+opencv-python==5.0.0.93
+numpy==2.5.1
+facenet-pytorch==2.5.3
+pyserial==3.5

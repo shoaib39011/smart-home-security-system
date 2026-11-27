@@ -1,0 +1,81 @@
+# Smart Home Security System
+
+A local smart-home security dashboard with a FastAPI backend, a React/Vite frontend, SQLite storage, face recognition, and optional Arduino hardware.
+
+## Requirements
+
+- Python 3.13 (the version used to prepare this project)
+- Node.js 22.12 or newer and npm
+- A modern browser
+- Optional: a webcam and Arduino-compatible board
+
+The face-recognition dependencies include PyTorch and can take time and disk space to install. The first face-recognition run may download model weights. Webcam and serial-port availability depends on the host operating system and its device permissions.
+
+## Setup
+
+Open a terminal at the repository root, then enter the application folder:
+
+```text
+cd SmartHomeSecurity
+```
+
+Create a Python environment, install backend requirements, and install frontend dependencies:
+
+```text
+python -m venv venv
+```
+
+On Windows PowerShell:
+
+```powershell
+.\venv\Scripts\python.exe -m pip install --upgrade pip
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+On macOS or Linux:
+
+```sh
+source venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+Then install the frontend packages:
+
+```text
+cd frontend
+npm ci
+cd ..
+```
+
+## Run
+
+On Windows, the convenience launcher is available:
+
+```text
+run_all.bat
+```
+
+It starts the API and frontend and opens the frontend in a browser. The launcher stops processes already listening on ports 8000 and 5173; use the manual commands below if those ports may belong to other applications.
+
+On macOS and Linux, or when preferring manual startup, use two terminals. In the first terminal, from `SmartHomeSecurity`:
+
+```sh
+source venv/bin/activate
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+In the second terminal:
+
+```sh
+cd SmartHomeSecurity/frontend
+npm run dev -- --host 127.0.0.1
+```
+
+Open the frontend at <http://localhost:5173>. The API documentation is at <http://localhost:8000/docs>.
+
+## Hardware and local data
+
+The web application can be explored without an Arduino; hardware features require a compatible board, USB serial access, and the sketch at `SmartHomeSecurity/arduino/SmartHomeSecurity.ino`. Camera access also requires a connected camera and the relevant OS permissions.
+
+The backend creates its SQLite database and image directory at runtime. Local database contents, settings, logs, and captured images are intentionally excluded from Git. Configure local settings through the application; change the default master PIN before using the system beyond a local demo. Do not expose the development servers to an untrusted network.
