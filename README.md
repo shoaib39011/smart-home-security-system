@@ -56,7 +56,12 @@ On Windows, the convenience launcher is available:
 run_all.bat
 ```
 
-It starts the API and frontend and opens the frontend in a browser. The launcher stops processes already listening on ports 8000 and 5173; use the manual commands below if those ports may belong to other applications.
+There are two Windows batch files in `SmartHomeSecurity`:
+
+- `run_all.bat` starts the backend and frontend, waits until both are responding, and opens the frontend in a browser. It installs frontend dependencies from `package-lock.json` if needed. The backend scans for Arduino hardware automatically; the application can also run without an Arduino.
+- `stop_all.bat` stops the backend and frontend started by `run_all.bat`.
+
+Both batch files use `manage_services.ps1` internally for startup checks and safe process tracking; you normally only need to run the `.bat` files. Services bind to localhost. If a required port is already in use, startup reports the conflict instead of killing the process using it.
 
 On macOS and Linux, or when preferring manual startup, use two terminals. In the first terminal, from `SmartHomeSecurity`:
 
