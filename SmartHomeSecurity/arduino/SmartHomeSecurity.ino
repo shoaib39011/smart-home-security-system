@@ -58,7 +58,7 @@ const uint8_t PIN_MAX_LEN = 6;
 unsigned long unlockTimestamp = 0;
 unsigned long unlockDurationMs = 5000UL;   // dynamic duration received from backend (default 5s)
 
-bool systemOn = true;   // tracks SECURITY_ON / SECURITY_OFF from backend
+bool systemOn = false;  // enabled only after the backend reports the UI state
 
 // ── Serial input buffer ───────────────────────────────────────────────────────
 String serialBuffer = "";
@@ -127,8 +127,6 @@ void setup() {
   delay(50);
   lcd->clear();
   delay(5);
-  showMessage("HOME SECURITY", "  SYSTEM READY", 1500);
-
   showLockScreen();
   Serial.println("ARDUINO_READY");
   wdt_enable(WDTO_4S);
@@ -146,7 +144,7 @@ void loop() {
 
   // ── 2. Keypad scanning ─────────────────────────────────────────────────────
   char key = keypad.getKey();
-  if (key) {
+  if (key && systemOn) {
     if (key == '*') {
       // Clear / cancel
       pinBuffer = "";
@@ -190,6 +188,11 @@ void loop() {
 // Command dispatcher
 // ─────────────────────────────────────────────────────────────────────────────
 void processSerial(const String& cmd) {
+  if (!systemOn && cmd != "SECURITY_ON" && cmd != "SECURITY_OFF" && cmd != "STATUS") {
+    showLockScreen();
+    return;
+  }
+
   if (cmd.startsWith("UNLOCK")) {
     // Format: UNLOCK:<duration_ms> or UNLOCK
     if (cmd.length() > 7 && cmd.charAt(6) == ':') {
@@ -239,10 +242,6 @@ void processSerial(const String& cmd) {
   } else if (cmd == "SECURITY_OFF") {
     systemOn = false;
     doLock(false);
-    showMessage("SYSTEM OFF", "Standby Mode", 1500);
-    lcd->clear();
-    lcd->setCursor(0, 0); lcd->print("HOME SECURITY");
-    lcd->setCursor(0, 1); lcd->print("   STANDBY    ");
 
   } else if (cmd == "STATUS") {
     if (lockState == LOCKED) {
@@ -293,6 +292,10 @@ void doUnlock() {
 // LCD helpers
 // ─────────────────────────────────────────────────────────────────────────────
 void showLockScreen() {
+  if (!systemOn) {
+    showMessage("System offline");
+    return;
+  }
   delay(25);
   lcd->backlight();
   lcd->display();

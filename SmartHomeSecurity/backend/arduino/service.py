@@ -238,6 +238,9 @@ class ArduinoService:
         """Handle one line received from the Arduino."""
         if line == "ARDUINO_READY":
             logger.info("Arduino firmware ready")
+            from ..api import video as video_module
+            command = "SECURITY_ON" if video_module.system_enabled else "SECURITY_OFF"
+            self.send_command(command)
 
         elif line.startswith("KEY:"):
             pin = line[4:].strip()
