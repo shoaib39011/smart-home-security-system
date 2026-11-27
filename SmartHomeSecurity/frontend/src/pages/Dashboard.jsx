@@ -3,8 +3,8 @@ import { Camera, Users, ShieldAlert, CheckCircle, Key, Lock, Unlock, X, AlertCir
 
 const Dashboard = () => {
   const [stats, setStats] = useState({
-    status: 'Offline',
-    system_enabled: true,
+    status: 'Standby (OFF)',
+    system_enabled: false,
     camera_active: false,
     motion_detected: false,
     door_unlocked: false,

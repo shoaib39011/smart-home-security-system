@@ -76,6 +76,6 @@ Open the frontend at <http://localhost:5173>. The API documentation is at <http:
 
 ## Hardware and local data
 
-The web application can be explored without an Arduino; hardware features require a compatible board, USB serial access, and the sketch at `SmartHomeSecurity/arduino/SmartHomeSecurity.ino`. Camera access also requires a connected camera and the relevant OS permissions.
+The security system starts OFF and stays offline until you turn it on from the dashboard. The web application can be explored without an Arduino; hardware features require a compatible board, USB serial access, and the sketch at `SmartHomeSecurity/arduino/SmartHomeSecurity.ino`. Camera access also requires a connected camera and the relevant OS permissions.
 
 The backend creates its SQLite database and image directory at runtime. Local database contents, settings, logs, and captured images are intentionally excluded from Git. Configure local settings through the application; change the default master PIN before using the system beyond a local demo. Do not expose the development servers to an untrusted network.

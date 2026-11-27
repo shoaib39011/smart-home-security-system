@@ -20,7 +20,7 @@ camera_lock = threading.Lock()
 active_stream_clients = 0
 active_clients_lock = threading.Lock()
 
-system_enabled = True # ON/OFF Toggle state
+system_enabled = False # ON/OFF Toggle state
 motion_detected = False
 last_motion_time = 0
 current_raw_frame = None
