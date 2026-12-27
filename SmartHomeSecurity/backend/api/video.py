@@ -7,9 +7,12 @@ from fastapi.responses import StreamingResponse
 from datetime import datetime
 
 from ..database.session import SessionLocal
+from ..database.settings_manager import get_auto_lock_duration, is_two_factor_enabled
 from ..models.models import VisitorLog
 from ..recognition.engine import face_engine
 from ..arduino.service import arduino_service
+from ..security.two_factor import two_factor_manager
+from ..notifications.telegram_service import send_telegram_alert
 
 import threading
 
@@ -18,6 +21,7 @@ router = APIRouter()
 camera = None
 camera_lock = threading.Lock()
 active_stream_clients = 0
+active_register_clients = 0
 active_clients_lock = threading.Lock()
 
 system_enabled = False # ON/OFF Toggle state
@@ -179,28 +183,35 @@ def extract_clothing_color(frame, face_box=None):
 
 active_visitor_sessions = {}
 
-def generate_frames():
-    global camera, system_enabled, motion_detected, last_motion_time, last_log_time, current_raw_frame, active_visitor_sessions, active_stream_clients, door_unlocked_until
+def generate_frames(register_mode: bool = False):
+    global camera, system_enabled, motion_detected, last_motion_time, last_log_time, current_raw_frame, active_visitor_sessions, active_stream_clients, active_register_clients, door_unlocked_until
     with active_clients_lock:
-        active_stream_clients += 1
-    init_camera()
-    
+        if register_mode:
+            active_register_clients += 1
+        else:
+            active_stream_clients += 1
+    if system_enabled or register_mode:
+        init_camera()
+
     db = SessionLocal()
     prev_gray = None
     cached_results = []
     frame_counter = 0
     PROCESS_EVERY_N_FRAMES = 3
-    
+
     try:
         while True:
-            if not system_enabled:
-                with camera_lock:
-                    if camera is not None:
-                        try:
-                            camera.release()
-                        except Exception:
-                            pass
-                        camera = None
+            if not system_enabled and not register_mode:
+                with active_clients_lock:
+                    has_reg_client = active_register_clients > 0
+                if not has_reg_client:
+                    with camera_lock:
+                        if camera is not None:
+                            try:
+                                camera.release()
+                            except Exception:
+                                pass
+                            camera = None
                 standby_bytes = make_standby_frame("SYSTEM STANDBY (OFF)")
                 try:
                     yield (b'--frame\r\n'
@@ -213,7 +224,7 @@ def generate_frames():
                     break
                 time.sleep(0.15)
                 continue
-                
+
             if camera is None or not camera.isOpened():
                 init_camera()
 
@@ -230,8 +241,25 @@ def generate_frames():
             frame_counter += 1
             if frame is None:
                 frame = make_simulated_frame(frame_counter)
-                
+
             current_raw_frame = frame.copy()
+
+            if register_mode:
+                label = "REGISTRATION PREVIEW (SYSTEM OFF)" if not system_enabled else "REGISTRATION PREVIEW"
+                cv2.putText(frame, label, (18, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (14, 115, 232), 2)
+                ret, buffer = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                frame_bytes = buffer.tobytes()
+                try:
+                    yield (b'--frame\r\n'
+                           b'Content-Type: image/jpeg\r\n'
+                           b'Content-Length: ' + str(len(frame_bytes)).encode() + b'\r\n\r\n'
+                           + frame_bytes + b'\r\n')
+                except (GeneratorExit, StopIteration):
+                    break
+                except Exception:
+                    break
+                time.sleep(0.02)
+                continue
             
             # 1. Motion Detection
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -283,17 +311,21 @@ def generate_frames():
                 cv2.putText(frame, f"Wear: {clothing_color}", (x1, y2 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 200), 1)
 
                 session_key = name if is_recognized else f"Unknown_{int(current_time // 15)}"
-                
+                is_door_currently_unlocked = (current_time < door_unlocked_until) or (
+                    arduino_service.arduino_connected and arduino_service.lock_state == "UNLOCKED"
+                )
+                two_factor_on = is_two_factor_enabled()
+
                 if session_key not in active_visitor_sessions:
                     ts = int(current_time)
                     prefix = 'rec' if is_recognized else 'unk'
-                    
+
                     # 1. Save Full Camera View Snapshot (Full Scene/Window)
                     full_filename = f"full_{prefix}_{ts}_{x1}.jpg"
                     full_filepath = os.path.join(IMAGES_DIR, full_filename)
                     cv2.imwrite(full_filepath, current_raw_frame)
                     image_path = f"/images/{full_filename}"
-                    
+
                     # 2. Save Face / Person Crop Snapshot
                     face_image_path = None
                     if res.get('face_crop_bgr') is not None and res['face_crop_bgr'].size > 0:
@@ -303,10 +335,37 @@ def generate_frames():
                         face_image_path = f"/images/{face_filename}"
                     else:
                         face_image_path = image_path
-                        
+
                     now_dt = datetime.now()
                     status_str = "Recognized (Authorized)" if is_recognized else "Unknown Intrusion"
-                    
+                    should_unlock = False
+                    unlock_alert_title = None
+                    unlock_alert_details = None
+
+                    if is_recognized:
+                        if two_factor_on:
+                            if not is_door_currently_unlocked:
+                                tfa_res = two_factor_manager.on_face_recognized(
+                                    db,
+                                    name=name,
+                                    image_path=image_path,
+                                    face_image_path=face_image_path,
+                                    clothing_color=clothing_color,
+                                    features=feature_info,
+                                    confidence=conf,
+                                )
+                                if tfa_res["action"] == "UNLOCK":
+                                    should_unlock = True
+                                    status_str = tfa_res["status_str"]
+                                    unlock_alert_title = "Door Unlocked (2FA: PIN + Face)"
+                                    unlock_alert_details = f"User: {name}\nPIN: {tfa_res['actor_name']}\nConfidence: {int(conf * 100)}%"
+                                else:
+                                    status_str = "2FA Face Verified (Awaiting PIN)"
+                        else:
+                            should_unlock = True
+                            unlock_alert_title = "Door Unlocked (Face Recognition)"
+                            unlock_alert_details = f"User: {name}\nConfidence: {int(conf * 100)}%\nAttire: {clothing_color}"
+
                     log_entry = VisitorLog(
                         recognized_name=name,
                         status=status_str,
@@ -322,15 +381,25 @@ def generate_frames():
                     db.add(log_entry)
                     db.commit()
                     db.refresh(log_entry)
-                    
-                    # Unlock door when a registered user is recognized
-                    if is_recognized:
-                        from ..database.settings_manager import get_auto_lock_duration
+
+                    if should_unlock:
                         lock_duration = get_auto_lock_duration()
                         door_unlocked_until = current_time + lock_duration
-                        # Signal Arduino to energise relay with dynamic duration (non-blocking; safe if disconnected)
                         arduino_service.unlock(name, duration_sec=lock_duration)
-                    
+                        send_telegram_alert(
+                            title=unlock_alert_title,
+                            details=f"{unlock_alert_details}\nAuto-lock: {lock_duration}s",
+                            image_abs_path=full_filepath,
+                            event_type="unlock",
+                        )
+                    elif not is_recognized:
+                        send_telegram_alert(
+                            title="Security Alert: Unknown Person Detected",
+                            details=f"Attire: {clothing_color}\n{feature_info}",
+                            image_abs_path=full_filepath,
+                            event_type="unknown",
+                        )
+
                     active_visitor_sessions[session_key] = {
                         "visitor_id": log_entry.visitor_id,
                         "name": name,
@@ -339,6 +408,48 @@ def generate_frames():
                     }
                 else:
                     active_visitor_sessions[session_key]["last_seen"] = current_time
+                    # If user entered PIN first while already standing in frame, complete 2FA immediately
+                    if is_recognized and two_factor_on and not is_door_currently_unlocked and two_factor_manager.has_pending_pin():
+                        ts = int(current_time)
+                        full_filename = f"full_2fa_{ts}_{x1}.jpg"
+                        full_filepath = os.path.join(IMAGES_DIR, full_filename)
+                        cv2.imwrite(full_filepath, current_raw_frame)
+                        image_path = f"/images/{full_filename}"
+
+                        tfa_res = two_factor_manager.on_face_recognized(
+                            db,
+                            name=name,
+                            image_path=image_path,
+                            face_image_path=image_path,
+                            clothing_color=clothing_color,
+                            features=feature_info,
+                            confidence=conf,
+                        )
+                        if tfa_res["action"] == "UNLOCK":
+                            lock_duration = get_auto_lock_duration()
+                            door_unlocked_until = current_time + lock_duration
+                            arduino_service.unlock(name, duration_sec=lock_duration)
+                            now_dt = datetime.now()
+                            log_entry = VisitorLog(
+                                recognized_name=f"{name} ({tfa_res['actor_name']})",
+                                status=tfa_res["status_str"],
+                                confidence=conf,
+                                timestamp=now_dt,
+                                entry_time=now_dt,
+                                exit_time=None,
+                                clothing_color=clothing_color,
+                                features="Two-Factor Auth: PIN + Face Scan",
+                                image_path=image_path,
+                                face_image_path=image_path,
+                            )
+                            db.add(log_entry)
+                            db.commit()
+                            send_telegram_alert(
+                                title="Door Unlocked (2FA: PIN + Face)",
+                                details=f"User: {name}\nPIN: {tfa_res['actor_name']}\nConfidence: {int(conf * 100)}%\nAuto-lock: {lock_duration}s",
+                                image_abs_path=full_filepath,
+                                event_type="unlock",
+                            )
 
             # Expire sessions when subject exits camera range (> 2.5s inactivity)
             expired_keys = []
@@ -374,19 +485,24 @@ def generate_frames():
             
     finally:
         with active_clients_lock:
-            active_stream_clients = max(0, active_stream_clients - 1)
-            should_release = (active_stream_clients == 0)
-        if should_release and not system_enabled:
+            if register_mode:
+                active_register_clients = max(0, active_register_clients - 1)
+            else:
+                active_stream_clients = max(0, active_stream_clients - 1)
+            no_reg_clients = (active_register_clients == 0)
+        if not system_enabled and no_reg_clients:
             release_camera()
+            current_raw_frame = None
         try:
             db.close()
         except Exception:
             pass
 
 @router.get("/stream")
-def video_feed():
+def video_feed(mode: str = ""):
+    register_mode = (mode.strip().lower() == "register")
     return StreamingResponse(
-        generate_frames(), 
+        generate_frames(register_mode=register_mode),
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers={
             "Cache-Control": "no-cache, no-store, must-revalidate",
@@ -396,13 +512,35 @@ def video_feed():
     )
 
 @router.get("/snapshot")
-def get_snapshot():
+def get_snapshot(mode: str = ""):
     global current_raw_frame, system_enabled
-    if not system_enabled:
-        raise HTTPException(status_code=400, detail="System is currently turned OFF. Turn ON system to take snapshot.")
-    if current_raw_frame is None:
+    register_mode = (mode.strip().lower() == "register")
+
+    frame_to_encode = current_raw_frame
+    opened_temporarily = False
+
+    if frame_to_encode is None:
+        if not system_enabled and not register_mode:
+            raise HTTPException(status_code=400, detail="System is currently turned OFF. Turn ON system to take snapshot.")
+        init_camera()
+        with camera_lock:
+            if camera is not None and camera.isOpened():
+                for _ in range(3):
+                    ok, captured = camera.read()
+                    if ok and captured is not None:
+                        frame_to_encode = captured
+                opened_temporarily = True
+
+        if opened_temporarily and not system_enabled:
+            with active_clients_lock:
+                no_reg = (active_register_clients == 0)
+            if no_reg:
+                release_camera()
+
+    if frame_to_encode is None:
         raise HTTPException(status_code=503, detail="Camera feed is initializing or unavailable.")
-    ret, buffer = cv2.imencode('.jpg', current_raw_frame)
+
+    ret, buffer = cv2.imencode('.jpg', frame_to_encode)
     return Response(content=buffer.tobytes(), media_type="image/jpeg")
 
 @router.get("/state")
@@ -417,10 +555,12 @@ def get_system_state():
 
 @router.post("/toggle")
 def toggle_system():
-    global system_enabled
+    global system_enabled, door_unlocked_until
     system_enabled = not system_enabled
     if not system_enabled:
         release_camera()
+        two_factor_manager.clear()
+        door_unlocked_until = 0
         arduino_service.send_command("SECURITY_OFF")
         arduino_service.lock()
     else:
@@ -443,9 +583,11 @@ def enable_system():
 
 @router.post("/disable")
 def disable_system():
-    global system_enabled
+    global system_enabled, door_unlocked_until
     system_enabled = False
     release_camera()
+    two_factor_manager.clear()
+    door_unlocked_until = 0
     arduino_service.send_command("SECURITY_OFF")
     arduino_service.lock()
     return {

@@ -4,11 +4,9 @@ Arduino API Router  –  /api/arduino/…
 Exposes Arduino / physical lock status to the frontend, and provides
 endpoints that the frontend can call for manual lock/unlock (keypad-PIN
 validation lives here too so the existing unlock-passcode flow reuses it).
-
-Existing endpoints (/api/users/unlock-passcode, /api/video/state) are
-NOT touched – this router only adds new routes.
 """
 
+import os
 import time
 import logging
 from fastapi import APIRouter, Depends, HTTPException
@@ -19,13 +17,14 @@ from datetime import datetime
 from ..database.session import get_db
 from ..models.models import VisitorLog
 from ..arduino.service import arduino_service
+from ..security.two_factor import two_factor_manager
+from ..notifications.telegram_service import send_telegram_alert
 from . import video as video_module       # for system_enabled check
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-MASTER_PIN = "000000"          # 6-digit master PIN – never echoed in logs
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_DURATION = 60          # seconds
 _failed_attempts: int = 0
@@ -44,7 +43,6 @@ def get_arduino_status():
     lock = s["lock_state"]
     connected = s["arduino_connected"]
 
-    # If Arduino is disconnected, report lock state as UNKNOWN
     return {
         "arduino_connected": connected,
         "lock_state": lock if connected else "UNKNOWN",
@@ -88,18 +86,19 @@ def configure_port(payload: PortConfigPayload):
     }
 
 
-# ── Manual lock (from frontend "Lock Now" button, if added) ──────────────────
+# ── Manual lock ───────────────────────────────────────────────────────────────
 
 @router.post("/lock")
 def manual_lock():
     if not arduino_service.arduino_connected:
         raise HTTPException(status_code=503, detail="Arduino not connected")
+    two_factor_manager.clear()
+    video_module.door_unlocked_until = 0
     arduino_service.lock()
     return {"success": True, "message": "Lock command sent"}
 
 
-# ── Keypad PIN validation (called internally by the service callback) ─────────
-# Also exposed as an endpoint so future integrations can POST a PIN directly.
+# ── Keypad PIN validation ─────────────────────────────────────────────────────
 
 class PinPayload(BaseModel):
     pin: str
@@ -113,12 +112,10 @@ def validate_pin(payload: PinPayload, db: Session = Depends(get_db)):
     """
     global _failed_attempts, _lockout_until
 
-    # Safety: system must be ON
     if not video_module.system_enabled:
         arduino_service.access_denied()
         raise HTTPException(status_code=403, detail="System is OFF")
 
-    # Lockout check
     if time.time() < _lockout_until:
         remaining = int(_lockout_until - time.time())
         arduino_service.access_denied()
@@ -129,39 +126,136 @@ def validate_pin(payload: PinPayload, db: Session = Depends(get_db)):
 
     pin = payload.pin.strip().upper()
 
-    # ── Master PIN & Temporary/Guest PINs ─────────────────────────────────────
-    from ..database.settings_manager import verify_and_consume_pin
-    matched = verify_and_consume_pin(db, pin)
+    from ..database.settings_manager import verify_pin, consume_temp_pin, is_two_factor_enabled
+    matched = verify_pin(db, pin)
     if matched:
-        actor_name, status_str = matched
         _failed_attempts = 0
-        _grant_access(db, actor_name, status_str)
-        return {"success": True, "message": f"{actor_name} accepted"}
+        actor_name = matched["actor_name"]
+        status_str = matched["status_str"]
+        temp_pin_id = matched["temp_pin_id"]
+
+        if is_two_factor_enabled():
+            tfa_res = two_factor_manager.on_pin_verified(
+                db,
+                actor_name=actor_name,
+                status_str=status_str,
+                temp_pin_id=temp_pin_id,
+                source="Physical Keypad",
+            )
+            if tfa_res["action"] == "AWAIT_FACE":
+                _log_event(
+                    db,
+                    actor_name,
+                    "2FA PIN Verified (Awaiting Face)",
+                    1.0,
+                    features="2FA Step 1: Physical Keypad PIN accepted, awaiting face scan",
+                )
+                return {
+                    "success": True,
+                    "two_factor_pending": True,
+                    "message": "PIN accepted. Scan face to complete 2FA unlock.",
+                }
+
+            face_name = tfa_res["face_name"]
+            lock_duration = _grant_access(
+                db,
+                f"{face_name} ({actor_name})",
+                tfa_res["status_str"],
+                use_face_unlock=True,
+                face_name=face_name,
+                features="Two-Factor Auth: Face + Physical Keypad PIN",
+            )
+            snap = _capture_snapshot("pin_2fa")
+            send_telegram_alert(
+                title="Door Unlocked (2FA: Face + Keypad)",
+                details=f"User: {face_name}\nPIN: {actor_name}\nAuto-lock: {lock_duration}s",
+                image_abs_path=snap,
+                event_type="unlock",
+            )
+            return {"success": True, "two_factor_pending": False, "message": "2FA Verified & Unlocked"}
+
+        # Standard single-factor PIN unlock
+        consume_temp_pin(db, temp_pin_id)
+        lock_duration = _grant_access(db, actor_name, status_str)
+        snap = _capture_snapshot("pin_keypad")
+        send_telegram_alert(
+            title="Door Unlocked (Physical Keypad)",
+            details=f"Method: {actor_name}\nAuto-lock: {lock_duration}s",
+            image_abs_path=snap,
+            event_type="unlock",
+        )
+        return {"success": True, "two_factor_pending": False, "message": f"{actor_name} accepted"}
 
     # ── Failed attempt ────────────────────────────────────────────────────────
     _failed_attempts += 1
     logger.warning("Failed PIN attempt #%d", _failed_attempts)
+    snap = _capture_snapshot("failed_pin")
     if _failed_attempts >= MAX_FAILED_ATTEMPTS:
         _lockout_until = time.time() + LOCKOUT_DURATION
         _failed_attempts = 0
         arduino_service.send_command("ACCESS_DENIED")
+        _log_event(db, "Keypad User", "Keypad Lockout (Too Many Failed PINs)", 0.0)
+        send_telegram_alert(
+            title="Security Alert: Keypad Lockout",
+            details=f"{MAX_FAILED_ATTEMPTS} consecutive invalid PIN attempts on the physical keypad. Locked out for {LOCKOUT_DURATION}s.",
+            image_abs_path=snap,
+            event_type="failed_pin",
+        )
         raise HTTPException(status_code=429, detail="Too many failed attempts – locked out")
 
     arduino_service.access_denied()
     _log_event(db, "Keypad User", "Failed PIN Attempt", 0.0)
+    send_telegram_alert(
+        title="Security Alert: Failed PIN Attempt",
+        details=f"Invalid PIN entered on physical keypad (attempt {_failed_attempts}/{MAX_FAILED_ATTEMPTS}).",
+        image_abs_path=snap,
+        event_type="failed_pin",
+    )
     raise HTTPException(status_code=401, detail="Invalid PIN")
 
 
-def _grant_access(db: Session, name: str, status_str: str):
+def _capture_snapshot(prefix: str):
+    """Best-effort snapshot of the current camera frame for Telegram alerts."""
+    frame = getattr(video_module, "current_raw_frame", None)
+    if frame is None:
+        return None
+    try:
+        import cv2
+        filename = f"{prefix}_{int(time.time())}.jpg"
+        filepath = os.path.join(video_module.IMAGES_DIR, filename)
+        cv2.imwrite(filepath, frame)
+        return filepath
+    except Exception:
+        return None
+
+
+def _grant_access(
+    db: Session,
+    name: str,
+    status_str: str,
+    use_face_unlock: bool = False,
+    face_name: str = "",
+    features: str = "Physical Keypad Authentication",
+) -> int:
     """Sends UNLOCK to Arduino with dynamic duration and logs the event."""
     from ..database.settings_manager import get_auto_lock_duration
     lock_duration = get_auto_lock_duration()
     video_module.door_unlocked_until = time.time() + lock_duration
-    arduino_service.access_granted(duration_sec=lock_duration)
-    _log_event(db, name, status_str, 1.0)
+    if use_face_unlock:
+        arduino_service.unlock(face_name, duration_sec=lock_duration)
+    else:
+        arduino_service.access_granted(duration_sec=lock_duration)
+    _log_event(db, name, status_str, 1.0, features=features)
+    return lock_duration
 
 
-def _log_event(db: Session, name: str, status: str, confidence: float):
+def _log_event(
+    db: Session,
+    name: str,
+    status: str,
+    confidence: float,
+    features: str = "Physical Keypad Authentication",
+):
     now = datetime.now()
     try:
         entry = VisitorLog(
@@ -172,7 +266,7 @@ def _log_event(db: Session, name: str, status: str, confidence: float):
             entry_time=now,
             exit_time=None,
             clothing_color="N/A (Keypad Entry)",
-            features="Physical Keypad Authentication",
+            features=features,
             image_path=None,
             face_image_path=None,
         )
@@ -183,7 +277,6 @@ def _log_event(db: Session, name: str, status: str, confidence: float):
 
 
 # ── Callback wired up at import time ─────────────────────────────────────────
-# When Arduino sends KEY:<pin>, the service calls this function.
 
 def _handle_keypad_pin(pin: str):
     """Called by ArduinoService when a keypad PIN arrives."""
@@ -193,7 +286,7 @@ def _handle_keypad_pin(pin: str):
         payload = PinPayload(pin=pin)
         validate_pin(payload, db)
     except HTTPException:
-        pass   # Already handled inside validate_pin (sent ACCESS_DENIED)
+        pass
     except Exception as exc:
         logger.error("Keypad PIN handler error: %s", exc)
         arduino_service.access_denied()
@@ -202,4 +295,3 @@ def _handle_keypad_pin(pin: str):
 
 
 arduino_service.on_pin_received(_handle_keypad_pin)
-

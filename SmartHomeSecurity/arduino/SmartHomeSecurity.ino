@@ -10,7 +10,8 @@
  *   Arduino → Host: ARDUINO_READY, KEY:<digits>, DOOR_UNLOCKED,
  *                   DOOR_LOCKED, KEYPAD_CANCEL, STATUS:LOCKED, STATUS:UNLOCKED
  *   Host → Arduino: UNLOCK, LOCK, ACCESS_GRANTED, ACCESS_DENIED,
- *                   SECURITY_ON, SECURITY_OFF, STATUS
+ *                   FACE_UNLOCK:<name>:<ms>, 2FA_FACE_OK:<name>,
+ *                   2FA_PIN_OK, 2FA_RESET, SECURITY_ON, SECURITY_OFF, STATUS
  */
 
 #include <Arduino.h>
@@ -59,6 +60,10 @@ unsigned long unlockTimestamp = 0;
 unsigned long unlockDurationMs = 5000UL;   // dynamic duration received from backend (default 5s)
 
 bool systemOn = false;  // enabled only after the backend reports the UI state
+
+bool twoFactorPromptActive = false;
+unsigned long twoFactorPromptAt = 0;
+const unsigned long TWO_FACTOR_TIMEOUT_MS = 21000UL;
 
 // ── Serial input buffer ───────────────────────────────────────────────────────
 String serialBuffer = "";
@@ -142,12 +147,20 @@ void loop() {
     doLock(true);
   }
 
+  // ── 1b. 2FA prompt timeout safety reset ─────────────────────────────────────
+  if (twoFactorPromptActive && lockState == LOCKED && pinBuffer.length() == 0 &&
+      (millis() - twoFactorPromptAt) >= TWO_FACTOR_TIMEOUT_MS) {
+    twoFactorPromptActive = false;
+    showLockScreen();
+  }
+
   // ── 2. Keypad scanning ─────────────────────────────────────────────────────
   char key = keypad.getKey();
   if (key && systemOn) {
     if (key == '*') {
       // Clear / cancel
       pinBuffer = "";
+      twoFactorPromptActive = false;
       Serial.println("KEYPAD_CANCEL");
       showLockScreen();
 
@@ -215,7 +228,6 @@ void processSerial(const String& cmd) {
 
   } else if (cmd.startsWith("FACE_UNLOCK:")) {
     // Format: FACE_UNLOCK:<name>:<duration_ms> or FACE_UNLOCK:<name>
-    // We still parse duration but no longer display the name on LCD
     String rest = cmd.substring(12);
     int lastColon = rest.lastIndexOf(':');
     if (lastColon > 0) {
@@ -226,21 +238,49 @@ void processSerial(const String& cmd) {
     showUnlockScreen();
     buzzOk();
 
+  } else if (cmd.startsWith("2FA_FACE_OK")) {
+    String name = "";
+    if (cmd.length() > 12 && cmd.charAt(11) == ':') {
+      name = cmd.substring(12);
+      name.trim();
+    }
+    String line1 = name.length() > 0 ? ("FACE OK: " + name) : "FACE VERIFIED";
+    if (line1.length() > 16) line1 = line1.substring(0, 16);
+    showMessage(line1, "Enter PIN: #=OK ");
+    tone(BUZZER_PIN, 1200, 100);
+    twoFactorPromptActive = true;
+    twoFactorPromptAt = millis();
+
+  } else if (cmd == "2FA_PIN_OK") {
+    showMessage("PIN VERIFIED    ", "Scan Face Now...");
+    tone(BUZZER_PIN, 1200, 100);
+    twoFactorPromptActive = true;
+    twoFactorPromptAt = millis();
+
+  } else if (cmd == "2FA_RESET") {
+    twoFactorPromptActive = false;
+    if (lockState == LOCKED && pinBuffer.length() == 0) {
+      showLockScreen();
+    }
+
   } else if (cmd == "LOCK") {
     doLock(true);
 
   } else if (cmd == "ACCESS_DENIED") {
+    twoFactorPromptActive = false;
     showMessage("ACCESS DENIED", "Invalid PIN", 2000);
     buzzDeny();
     showLockScreen();
 
   } else if (cmd == "SECURITY_ON") {
     systemOn = true;
+    twoFactorPromptActive = false;
     showMessage("SYSTEM ACTIVE", "Security ON", 1500);
     showLockScreen();
 
   } else if (cmd == "SECURITY_OFF") {
     systemOn = false;
+    twoFactorPromptActive = false;
     doLock(false);
 
   } else if (cmd == "STATUS") {
@@ -260,6 +300,9 @@ void recoverLcd() {
   Wire.end();
   delay(10);
   Wire.begin();
+#ifdef WIRE_HAS_TIMEOUT
+  Wire.setWireTimeout(3000, true);
+#endif
   Wire.setClock(50000);
   delay(10);
   lcd->init();
@@ -276,6 +319,8 @@ void doLock(bool sendSerial) {
   RELAY_LOCK();
   lockState = LOCKED;
   pinBuffer = "";
+  twoFactorPromptActive = false;
+  delay(80);             // let relay flyback transient settle before I2C reset
   if (sendSerial) Serial.println("DOOR_LOCKED");
   recoverLcd();          // reset I2C bus after relay toggles
   showLockScreen();
@@ -284,7 +329,9 @@ void doLock(bool sendSerial) {
 void doUnlock() {
   RELAY_UNLOCK();
   lockState = UNLOCKED;
+  twoFactorPromptActive = false;
   unlockTimestamp = millis();
+  delay(40);
   Serial.println("DOOR_UNLOCKED");
 }
 

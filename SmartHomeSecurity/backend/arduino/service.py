@@ -266,7 +266,9 @@ class ArduinoService:
             self.lock_state = "LOCKED"
             try:
                 from ..api import video as video_module
+                from ..security.two_factor import two_factor_manager
                 video_module.door_unlocked_until = 0
+                two_factor_manager.clear()
             except Exception:
                 pass
             if was_unlocked:
@@ -300,6 +302,11 @@ class ArduinoService:
 
         elif line == "KEYPAD_CANCEL":
             logger.info("Keypad entry cancelled")
+            try:
+                from ..security.two_factor import two_factor_manager
+                two_factor_manager.clear()
+            except Exception:
+                pass
 
         elif line.startswith("STATUS:"):
             self.lock_state = line[7:].strip()

@@ -68,7 +68,7 @@ const VisitorLog = () => {
       <div className="glass-panel" style={{ padding: '0', overflow: 'hidden' }}>
         <div style={{ padding: '1.5rem', borderBottom: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
           <h3 style={{ margin: 0 }}>Event History & Entry/Exit Tracking</h3>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: '#f8fafc', padding: '0.5rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: 'var(--surface-subtle)', padding: '0.5rem 1rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
             <Search size={16} color="var(--text-secondary)" />
             <input 
               type="text" 
@@ -164,9 +164,9 @@ const VisitorLog = () => {
               padding: '1.5rem',
               borderRadius: '16px',
               border: '1px solid var(--border-color)',
-              background: '#ffffff',
+              background: 'var(--surface-color)',
               backdropFilter: 'blur(12px)',
-              boxShadow: '0 20px 50px rgba(0,0,0,0.12)',
+              boxShadow: '0 20px 50px rgba(0,0,0,0.25)',
               maxHeight: '90vh',
               overflowY: 'auto'
             }}
@@ -212,7 +212,7 @@ const VisitorLog = () => {
                       <div style={{ fontSize: '0.85rem', color: 'var(--success-color)', marginBottom: '0.4rem', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '4px' }}>
                         <User size={15} /> 2. Extracted Person / Face Crop
                       </div>
-                      <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', background: '#fafbfc', padding: '0.75rem', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
+                      <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', background: 'var(--surface-subtle)', padding: '0.75rem', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
                         <img 
                           src={`http://localhost:8000${selectedLog.face_image_path}`} 
                           alt="Face Crop"
@@ -236,7 +236,7 @@ const VisitorLog = () => {
               )}
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                <div style={{ background: '#fafbfc', padding: '1rem', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
+                <div style={{ background: 'var(--surface-subtle)', padding: '1rem', borderRadius: '10px', border: '1px solid var(--border-color)' }}>
                   <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Person Identification</div>
                   <div style={{ fontSize: '1.3rem', fontWeight: 'bold', marginTop: '2px', color: 'var(--text-primary)' }}>
                     {selectedLog.recognized_name}
@@ -252,7 +252,7 @@ const VisitorLog = () => {
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
-                  <div style={{ background: '#fafbfc', padding: '0.75rem', borderRadius: '8px' }}>
+                  <div style={{ background: 'var(--surface-subtle)', padding: '0.75rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
                     <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '4px' }}>
                       <Clock size={12} /> Entry Time
                     </div>
@@ -261,7 +261,7 @@ const VisitorLog = () => {
                     </div>
                   </div>
 
-                  <div style={{ background: '#fafbfc', padding: '0.75rem', borderRadius: '8px' }}>
+                  <div style={{ background: 'var(--surface-subtle)', padding: '0.75rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
                     <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '4px' }}>
                       <Clock size={12} /> Exit (Out) Time
                     </div>
@@ -271,7 +271,7 @@ const VisitorLog = () => {
                   </div>
                 </div>
 
-                <div style={{ background: '#fafbfc', padding: '0.75rem', borderRadius: '8px' }}>
+                <div style={{ background: 'var(--surface-subtle)', padding: '0.75rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
                   <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '4px' }}>
                     <Tag size={12} /> Clothing Color & Physical Features
                   </div>
