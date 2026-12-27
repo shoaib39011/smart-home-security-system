@@ -175,6 +175,7 @@ const Settings = () => {
 
   const [availablePorts, setAvailablePorts] = useState([]);
   const [saveFeedback, setSaveFeedback] = useState({ type: '', message: '' });
+  const [savedSection, setSavedSection] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
   const [telegramStatus, setTelegramStatus] = useState({ type: '', message: '' });
@@ -382,7 +383,7 @@ const Settings = () => {
     }
   };
 
-  const handleSave = async (customSuccessMessage = 'Settings saved successfully!') => {
+  const handleSave = async (customSuccessMessage = 'Settings saved successfully!', sectionId = '') => {
     setIsSaving(true);
     setSaveFeedback({ type: '', message: '' });
 
@@ -391,12 +392,25 @@ const Settings = () => {
       if (res.ok) {
         applyTheme(settings.theme);
         showToast('success', customSuccessMessage);
+        if (sectionId) {
+          setSavedSection(sectionId);
+          setTimeout(() => setSavedSection(prev => (prev === sectionId ? '' : prev)), 2500);
+        }
+        if (sectionId === 'alerts') {
+          setTelegramStatus({ type: 'success', message: customSuccessMessage });
+        }
       } else {
         showToast('error', data.detail || 'Failed to save settings to backend.', 5000);
+        if (sectionId === 'alerts') {
+          setTelegramStatus({ type: 'error', message: data.detail || 'Failed to save Telegram settings.' });
+        }
       }
     } catch (err) {
       console.error("Error saving settings", err);
       showToast('error', 'Error connecting to backend server.', 5000);
+      if (sectionId === 'alerts') {
+        setTelegramStatus({ type: 'error', message: 'Error connecting to backend server.' });
+      }
     } finally {
       setIsSaving(false);
     }
@@ -728,11 +742,15 @@ const Settings = () => {
                 </div>
                 <button
                   type="button"
-                  className="btn"
-                  onClick={() => handleSave('Telegram alert settings saved!')}
+                  className={`btn ${savedSection === 'alerts' ? 'btn-success' : ''}`}
+                  onClick={() => handleSave('Telegram alert settings saved!', 'alerts')}
                   disabled={isSaving}
                 >
-                  <Save size={15} /> {isSaving ? 'Saving...' : 'Save Alerts'}
+                  {savedSection === 'alerts' ? (
+                    <><CheckCircle2 size={15} /> Saved!</>
+                  ) : (
+                    <><Save size={15} /> {isSaving ? 'Saving...' : 'Save Alerts'}</>
+                  )}
                 </button>
               </div>
             </SettingsRow>
@@ -782,11 +800,15 @@ const Settings = () => {
                     </button>
                     <button
                       type="button"
-                      className="btn"
-                      onClick={() => handleSave('Master PIN updated!')}
+                      className={`btn ${savedSection === 'pin' ? 'btn-success' : ''}`}
+                      onClick={() => handleSave('Master PIN updated!', 'pin')}
                       disabled={isSaving}
                     >
-                      <Save size={15} /> Save PIN
+                      {savedSection === 'pin' ? (
+                        <><CheckCircle2 size={15} /> Saved!</>
+                      ) : (
+                        <><Save size={15} /> Save PIN</>
+                      )}
                     </button>
                   </div>
                   <small style={{ color: 'var(--text-secondary)' }}>
@@ -1036,11 +1058,15 @@ const Settings = () => {
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                 <button
                   type="button"
-                  className="btn"
-                  onClick={() => handleSave('Lock & Arduino settings saved!')}
+                  className={`btn ${savedSection === 'lock' ? 'btn-success' : ''}`}
+                  onClick={() => handleSave('Lock & Arduino settings saved!', 'lock')}
                   disabled={isSaving}
                 >
-                  <Save size={15} /> {isSaving ? 'Saving...' : 'Save Lock Settings'}
+                  {savedSection === 'lock' ? (
+                    <><CheckCircle2 size={15} /> Saved!</>
+                  ) : (
+                    <><Save size={15} /> {isSaving ? 'Saving...' : 'Save Lock Settings'}</>
+                  )}
                 </button>
               </div>
             </SettingsRow>
@@ -1098,11 +1124,15 @@ const Settings = () => {
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                 <button
                   type="button"
-                  className="btn"
-                  onClick={() => handleSave('Camera & recognition settings saved!')}
+                  className={`btn ${savedSection === 'camera' ? 'btn-success' : ''}`}
+                  onClick={() => handleSave('Camera & recognition settings saved!', 'camera')}
                   disabled={isSaving}
                 >
-                  <Save size={15} /> {isSaving ? 'Saving...' : 'Save Camera Settings'}
+                  {savedSection === 'camera' ? (
+                    <><CheckCircle2 size={15} /> Saved!</>
+                  ) : (
+                    <><Save size={15} /> {isSaving ? 'Saving...' : 'Save Camera Settings'}</>
+                  )}
                 </button>
               </div>
             </SettingsRow>

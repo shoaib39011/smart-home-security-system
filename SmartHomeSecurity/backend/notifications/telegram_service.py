@@ -6,6 +6,7 @@ official Telegram Bot API. Supports resolving a user's numeric chat_id from
 their @username or recent /start interaction with the bot.
 """
 
+import html
 import logging
 import os
 import threading
@@ -81,7 +82,7 @@ def send_telegram_alert(
         return
 
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    caption = f"<b>{title}</b>\n{details}\n<i>Time: {ts}</i>"
+    caption = f"<b>{html.escape(title)}</b>\n{html.escape(details)}\n<i>Time: {ts}</i>"
 
     def _worker():
         ok, err = _post_telegram_message(bot_token, chat_id, caption, image_abs_path)
